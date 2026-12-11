@@ -108,3 +108,18 @@ JOIN (
 ) f ON (r.name = 'Administrator' AND f.administrator = 1)
     OR (r.name = 'Manager' AND f.manager = 1)
     OR (r.name = 'Inventory Staff' AND f.inventory_staff = 1);
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW vw_sms_recipients AS
+SELECT
+    u.id AS user_id,
+    u.full_name,
+    r.name AS role_name,
+    u.mobile_number
+FROM users u
+JOIN roles r ON r.id = u.role_id
+WHERE r.name IN ('Administrator', 'Manager')
+  AND u.status = 'active'
+  AND u.mobile_number IS NOT NULL
+  AND TRIM(u.mobile_number) <> '';
+  
+

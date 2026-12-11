@@ -15,6 +15,7 @@ DROP PROCEDURE IF EXISTS sp_record_stock_in;
 DROP PROCEDURE IF EXISTS sp_record_stock_out;
 DROP PROCEDURE IF EXISTS sp_record_adjustment;
 DROP PROCEDURE IF EXISTS sp_review_transaction;
+DROP PROCEDURE IF EXISTS sp_get_low_stock_crossings;
 
 DELIMITER $$
 
@@ -511,6 +512,41 @@ BEGIN
     SET @allow_inventory_update = 0;
 
     COMMIT;
+END$$
+
+CREATE PROCEDURE sp_get_low_stock_crossings(
+    IN p_transaction_id INT
+)
+BEGIN
+    SELECT
+        p.id AS product_id,
+        p.product_code,
+        p.product_name,
+        p.unit,
+        i.quantity_on_hand AS current_stock,
+        p.minimum_stock
+    FROM (
+        SELECT
+            ti.product_id,
+            SUM(
+                CASE
+                    WHEN t.type = 'stock_in' OR (t.type = 'adjustment' AND t.adjustment_direction = 'increase')
+                        THEN ti.quantity
+                    ELSE -ti.quantity
+                END
+            ) AS delta
+        FROM stock_transactions t
+        JOIN stock_transaction_items ti ON ti.transaction_id = t.id
+        WHERE t.id = p_transaction_id
+          AND t.status = 'approved'
+        GROUP BY ti.product_id
+    ) d
+    JOIN products p ON p.id = d.product_id
+    JOIN inventory i ON i.product_id = p.id
+    WHERE p.is_active = TRUE
+      AND i.quantity_on_hand <= p.minimum_stock
+      AND (i.quantity_on_hand - d.delta) > p.minimum_stock
+    ORDER BY p.product_name;
 END$$
 
 DELIMITER ;
