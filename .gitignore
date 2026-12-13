@@ -1,0 +1,10 @@
+# Local secrets and environment configuration
+/inventory-management-system-backend/config/philsms.local.php
+.env
+.env.*
+!.env.example
+
+# Local/runtime files
+*.log
+.DS_Store
+Thumbs.db

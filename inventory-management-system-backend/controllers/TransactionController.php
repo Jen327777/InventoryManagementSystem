@@ -54,11 +54,90 @@ class TransactionController
         Response::success('Transaction details retrieved successfully.',$tx);
     }
 
+    private function sendLowStockNotifications(PDO $db, array $alerts): void
+    {
+        if (!$alerts) {
+            return;
+        }
+
+        $recipientStmt = $db->query(
+            "SELECT mobile_number FROM vw_sms_recipients
+             WHERE role_name IN ('Administrator', 'Manager')"
+        );
+        $recipients = array_values(array_unique(array_filter(array_map(
+            static fn(array $row): string => trim((string)$row['mobile_number']),
+            $recipientStmt->fetchAll(PDO::FETCH_ASSOC)
+        ))));
+
+        if (!$recipients) {
+            error_log('PhilSMS low-stock alert skipped: no active Administrator or Manager mobile numbers found.');
+            return;
+        }
+
+        require_once __DIR__ . '/../api/services/PhilSmsService.php';
+        $sms = new PhilSmsService();
+
+        foreach ($alerts as $product) {
+            $message = sprintf(
+                'LOW STOCK ALERT: %s has reached or fallen below its minimum stock level. Current Stock: %s %s. Minimum Stock: %s %s.',
+                $product['product_name'],
+                $product['current_stock'],
+                $product['unit'],
+                $product['minimum_stock'],
+                $product['unit']
+            );
+
+            try {
+                $sms->sendToMany($recipients, $message);
+            } catch (Throwable $e) {
+                // SMS delivery must never undo an already-approved stock transaction.
+                error_log('PhilSMS low-stock alert failed for product ID ' . $product['product_id'] . ': ' . $e->getMessage());
+            }
+        }
+    }
+
     public function review(array $params): never
     {
-        $user=Auth::requireRole(['Administrator','Manager']); $id=Validator::id($params['id'],'id'); $data=Request::json(); Request::requireFields($data,['decision']); $decision=strtolower(Validator::string($data['decision'],'decision',20));
-        if(!in_array($decision,['approved','rejected'],true)) Response::error('Decision must be approved or rejected.',422);
-        $stmt=Database::connection()->prepare('CALL sp_review_transaction(?,?,?)');$stmt->execute([$id,$user['id'],$decision]);while($stmt->nextRowset()){};
-        Response::success('Transaction '.$decision.' successfully.',['transaction_id'=>$id,'status'=>$decision]);
+        $user = Auth::requireRole(['Administrator', 'Manager']);
+        $id = Validator::id($params['id'], 'id');
+        $data = Request::json();
+        Request::requireFields($data, ['decision']);
+        $decision = strtolower(Validator::string($data['decision'], 'decision', 20));
+        if (!in_array($decision, ['approved', 'rejected'], true)) {
+            Response::error('Decision must be approved or rejected.', 422);
+        }
+
+        $db = Database::connection();
+        $typeStmt = $db->prepare('SELECT type FROM stock_transactions WHERE id = ?');
+        $typeStmt->execute([$id]);
+        $transactionType = $typeStmt->fetchColumn();
+        if ($transactionType === false) {
+            Response::error('Transaction not found.', 404);
+        }
+        $shouldCheckLowStock = $decision === 'approved' && in_array($transactionType, ['stock_in', 'stock_out'], true);
+
+        $stmt = $db->prepare('CALL sp_review_transaction(?,?,?)');
+        $stmt->execute([$id, $user['id'], $decision]);
+        while ($stmt->nextRowset()) {
+        }
+
+        if ($shouldCheckLowStock) {
+            try {
+                $crossingStmt = $db->prepare('CALL sp_get_low_stock_crossings(?)');
+                $crossingStmt->execute([$id]);
+                $alerts = $crossingStmt->fetchAll(PDO::FETCH_ASSOC);
+                while ($crossingStmt->nextRowset()) {
+                }
+                $this->sendLowStockNotifications($db, $alerts);
+            } catch (Throwable $e) {
+                // Keep approval successful even if notification lookup or delivery fails.
+                error_log('Low-stock notification processing failed for transaction ID ' . $id . ': ' . $e->getMessage());
+            }
+        }
+
+        Response::success('Transaction ' . $decision . ' successfully.', [
+            'transaction_id' => $id,
+            'status' => $decision,
+        ]);
     }
 }
