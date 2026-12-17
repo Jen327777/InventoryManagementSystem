@@ -23,7 +23,7 @@ try {
     Router::dispatch();
 } catch (PDOException $e) {
     error_log($e->getMessage());
-    Response::error('Database operation failed.', 500);
+    Response::error('Insufficient Stock.', 500);
 } catch (Throwable $e) {
     error_log($e->getMessage());
     Response::error('Internal server error.', 500);
